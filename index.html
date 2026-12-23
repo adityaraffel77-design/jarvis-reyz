@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>MR Reyz</title>
+<style>
+body{margin:0;background:#000;overflow:hidden;font-family:system-ui,sans-serif;touch-action:none}
+canvas{width:100vw;height:100vh;height:100dvh;display:block}
+#go{position:fixed;inset:0;margin:auto;width:220px;height:64px;border:0;border-radius:32px;background:#fff;color:#123;font-size:18px;font-weight:700}
+#msg{position:fixed;left:16px;right:16px;bottom:24px;color:#fff;text-align:center;text-shadow:0 1px 4px #000}
+</style></head><body>
+<canvas id="c"></canvas><button id="go">Mulai kamera</button><div id="msg">v9: izinkan kamera dan mikrofon.</div>
+<video id="v" playsinline muted hidden></video>
+<script>onerror=(m,f,l)=>{document.getElementById('msg').textContent='Error: '+m+' (baris '+l+')'}</script>
+<script>
+const lib=src=>new Promise((ok,no)=>{const e=document.createElement('script');e.src=src;e.onload=ok;e.onerror=no;document.head.appendChild(e)});
+let mem=null;
+const store={get(){try{return localStorage.getItem('gk')||mem}catch(e){return mem}},set(k){mem=k;try{localStorage.setItem('gk',k)}catch(e){}}};
+const $=id=>document.getElementById(id),v=$('v'),view=$('c'),vx=view.getContext('2d');
+const sc=document.createElement('canvas'),x=sc.getContext('2d'),ink=document.createElement('canvas'),ix=ink.getContext('2d');
+const apps=[['✏️','Gambar','#e53950'],['🕒','Jam','#19b5e0'],['📷','Foto','#e0a526'],['🥽','VR','#5b4bd6'],['🔄','Kamera','#3a9d5d']];
+const colors=['#ffffff','#ff3b5c','#ffd23f','#3ddc84','#3da5ff'];
+let W,H,face='environment',stream,pts=null,pinch=false,cur=null,was=false,drag=null,last=null;
+let draw=false,vr=false,win=null,color=colors[1],hits=[];
+
+let seen=[],reply='',replyEnd=0;
+const nama={person:'orang',bicycle:'sepeda',car:'mobil',motorcycle:'motor',bus:'bus',truck:'truk',cat:'kucing',dog:'anjing',bird:'burung',chicken:'ayam',backpack:'tas ransel',umbrella:'payung',handbag:'tas',suitcase:'koper',ball:'bola','sports ball':'bola',bottle:'botol','wine glass':'gelas',cup:'gelas',fork:'garpu',knife:'pisau',spoon:'sendok',bowl:'mangkuk',banana:'pisang',apple:'apel',orange:'jeruk',chair:'kursi',couch:'sofa','potted plant':'tanaman pot',bed:'kasur','dining table':'meja',toilet:'toilet',tv:'TV',laptop:'laptop',mouse:'mouse',remote:'remot',keyboard:'keyboard','cell phone':'HP',microwave:'microwave',oven:'oven',sink:'wastafel',refrigerator:'kulkas',book:'buku',clock:'jam',vase:'vas',scissors:'gunting','teddy bear':'boneka',toothbrush:'sikat gigi'};
+let menu=true,thinking=false,hearing=false,next=0,chat=[];
+let tangan=[],snap=false,status='Memuat pendeteksi benda...';
+function say(t){reply=t;replyEnd=Date.now()+Math.min(12000,3000+t.length*60);next=Date.now()+1000}
+function teks(t){
+  x.font='700 18px system-ui';x.textAlign='center';x.textBaseline='middle';
+  const L=[''];t.split(' ').forEach(w=>{const c=(L[L.length-1]+' '+w).trim();if(L[L.length-1]&&x.measureText(c).width>W*.8)L.push(w);else L[L.length-1]=c});
+  const y=H/2-L.length*13;box(W*.06,y-12,W*.88,L.length*26+24,16,'#0f172acc');
+  x.fillStyle='#fff';L.forEach((l,i)=>x.fillText(l,W/2,y+13+i*26,W*.84));
+}
+let mic='',ac=null;
+function status_mic(t){mic=thinking?'Mikir...':t}
+function suara(data){if(!thinking)ai(data)}
+async function dengar(){
+  if(window.Android){if(Android.mic)Android.mic();else mic='apk.yml masih lama, ganti lalu build ulang';return}
+  if(ac)return;
+  try{
+    const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    ac=new (window.AudioContext||window.webkitAudioContext)({sampleRate:16000});await ac.resume();
+    const src=ac.createMediaStreamSource(st),pr=ac.createScriptProcessor(2048,1,1);
+    let buf=[],bicara=false,diam=0,dasar=.01;
+    pr.onaudioprocess=e=>{
+      if(thinking){buf=[];bicara=false;mic='Mikir...';return}
+      const d=new Float32Array(e.inputBuffer.getChannelData(0));
+      const vol=Math.sqrt(d.reduce((a,b)=>a+b*b,0)/d.length),keras=vol>Math.max(.015,dasar*3);
+      buf.push(d);
+      if(!bicara){
+        mic='🎤 Ngomong aja';dasar=dasar*.95+vol*.05;
+        if(keras){bicara=true;diam=0}else if(buf.length>4)buf.shift();
+        return;
+      }
+      mic='🔴 Lagi dengerin...';diam=keras?0:diam+1;
+      if(diam>8||buf.length>90){const data=buf;buf=[];bicara=false;if(data.length-diam>5)ai(wav(data,ac.sampleRate))}
+    };
+    src.connect(pr);pr.connect(ac.destination);
+  }catch(e){mic='Mikrofon gagal: '+e.name}
+}
+addEventListener('pointerdown',()=>ac&&ac.resume());
+function wav(list,rate){
+  const n=list.reduce((a,b)=>a+b.length,0),v=new DataView(new ArrayBuffer(44+n*2));
+  const tulis=(o,t)=>[...t].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  tulis(0,'RIFF');v.setUint32(4,36+n*2,true);tulis(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);tulis(36,'data');v.setUint32(40,n*2,true);
+  let o=44;list.forEach(b=>b.forEach(y=>{v.setInt16(o,Math.max(-1,Math.min(1,y))*32767,true);o+=2}));
+  const u=new Uint8Array(v.buffer);let t='';for(let i=0;i<u.length;i+=8192)t+=String.fromCharCode(...u.subarray(i,i+8192));
+  return btoa(t);
+}
+function askKey(){
+  const k=prompt('Tempel API key Gemini (disimpan cuma di HP ini)');
+  if(k)store.set(k.trim());
+}
+function frame(){
+  if(v.readyState<2)return null;
+  const c=document.createElement('canvas');c.width=480;c.height=Math.round(480*v.videoHeight/v.videoWidth);
+  c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+  return c.toDataURL('image/jpeg',.6).split(',')[1];
+}
+async function ai(suara){
+  const key=store.get();if(!key){askKey();return}
+  thinking=true;
+  const parts=[{inline_data:{mime_type:'audio/wav',data:suara}}],img=frame();if(img)parts.push({inline_data:{mime_type:'image/jpeg',data:img}});
+  try{
+    const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',{method:'POST',
+      headers:{'Content-Type':'application/json','x-goog-api-key':key},
+      body:JSON.stringify({system_instruction:{parts:[{text:'Kamu Jarvis. Audio berisi ucapan pengguna. Balas JSON {"dengar":"isi ucapannya","jawab":"jawaban bahasa Indonesia santai, maksimal 3 kalimat, tanpa markdown"}. Kalau audionya cuma bising tanpa ucapan, isi keduanya kosong. Gambar adalah tampilan kamera, pakai kalau relevan. Waktu sekarang: '+new Date()}]},contents:[...chat,{role:'user',parts}],generationConfig:{responseMimeType:'application/json'}})});
+    if(!res.ok){
+      say(res.status==429?'Kuota gratis habis, tunggu sebentar':'AI error '+res.status+': '+((await res.json().catch(()=>({}))).error?.message||'').slice(0,100));
+      if(res.status==401||res.status==403||res.status==400)askKey();
+    }else{
+      const o=JSON.parse((await res.json()).candidates[0].content.parts.map(p=>p.text||'').join(''));
+      if(o.dengar){
+        chat.push({role:'user',parts:[{text:o.dengar}]},{role:'model',parts:[{text:o.jawab||'Oke'}]});chat=chat.slice(-10);
+        answer(o.dengar,o.jawab);
+      }
+    }
+  }catch(e){say('Gagal: '+e.message)}
+  thinking=false;
+}
+function answer(t,jawab){
+  const q=t.toLowerCase(),has=(...k)=>k.some(w=>q.includes(w));
+  if(has('tampilkan menu','buka menu')){menu=true;say('Siap')}
+  else if(has('tutup menu','sembunyikan menu')){menu=false;draw=false;win=null;say('Siap')}
+  else if(has('ganti kunci'))askKey();
+  else if(has('hapus gambar')){ix.clearRect(0,0,W,H);say('Gambar dihapus')}
+  else if(has('mode gambar')){menu=true;if(!draw)open('Gambar');say('Mode gambar aktif')}
+  else if(has('ambil foto'))open('Foto');
+  else if(has('mode vr')){open('VR');say('Siap')}
+  else if(has('ganti kamera')){open('Kamera');say('Kamera diganti')}
+  else say(jawab||'Gue belum nangkep');
+}
+function size(){W=sc.width=ink.width=Math.min(innerWidth,720);H=sc.height=ink.height=Math.round(W*innerHeight/innerWidth);view.width=W;view.height=H}
+addEventListener('resize',size);size();
+
+async function camera(){
+  stream&&stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:face,width:640,height:480}});
+  v.srcObject=stream;await v.play();
+}
+function map(p){
+  const s=Math.max(W/v.videoWidth,H/v.videoHeight),w=v.videoWidth*s,h=v.videoHeight*s;
+  const px=(W-w)/2+p.x*w;
+  return{x:face=='user'?W-px:px,y:(H-h)/2+p.y*h};
+}
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+
+let talking=false;
+addEventListener('unhandledrejection',e=>{$('msg').textContent='Error: '+(e.reason&&e.reason.message||e.reason)});
+$('go').onclick=async()=>{
+  if(window.Android&&!Android.busy){$('msg').textContent='apk.yml masih versi lama. Ganti pakai yang terbaru, lalu build ulang.';return}
+  if(!store.get())askKey();
+  if(!talking){talking=true;say('Halo bos, ngomong aja');dengar()}
+  $('go').hidden=true;$('msg').textContent='Memuat pelacak tangan...';
+  try{await camera()}catch(e){$('go').hidden=false;$('msg').textContent='Kamera gagal: '+e.name+'. Cek izin kamera.';return}
+  let busy=false,hands=null;
+  $('msg').textContent='';
+  lib('https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js').then(()=>{
+  hands=new Hands({locateFile:f=>'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'+f});
+  hands.setOptions({maxNumHands:2,modelComplexity:0,minDetectionConfidence:.6,minTrackingConfidence:.5});
+  hands.onResults(r=>{
+    $('msg').textContent='';
+    tangan=(r.multiHandLandmarks||[]).map(l=>l.map(map));
+    if(!tangan.length){pts=cur=null;pinch=false;return}
+    const rasio=p=>dist(p[4],p[8])/dist(p[0],p[9]);
+    pts=tangan.reduce((a,b)=>rasio(b)<rasio(a)?b:a);
+    const k=rasio(pts);
+    pinch=pinch?k<.45:k<.28;
+    const m={x:(pts[4].x+pts[8].x)/2,y:(pts[4].y+pts[8].y)/2};
+    cur=cur&&dist(cur,m)<150?{x:cur.x+(m.x-cur.x)*.5,y:cur.y+(m.y-cur.y)*.5}:m;
+  });
+  }).catch(()=>say('Pelacak tangan gagal dimuat'));
+  lib('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js').then(()=>lib('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js')).then(()=>cocoSsd.load({base:'lite_mobilenet_v2'})).then(model=>{
+    status='';
+    (async function scan(){
+      try{if(v.readyState>1)seen=await model.detect(v,10,.35)}catch(e){}
+      setTimeout(scan,700);
+    })();
+  }).catch(e=>status='Deteksi benda gagal: '+(e&&e.message||'cek internet'));
+  (function loop(){
+    if(hands&&!busy&&v.readyState>1){busy=true;hands.send({image:v}).catch(()=>{$('msg').textContent='Pelacak gagal dimuat. Cek internet.'}).finally(()=>busy=false)}
+    render();requestAnimationFrame(loop);
+  })();
+};
+
+function box(a,b,w,h,r,f){x.fillStyle=f;x.beginPath();x.roundRect(a,b,w,h,r);x.fill()}
+function text(t,a,b,s,f='#fff'){x.fillStyle=f;x.font=`600 ${s}px system-ui`;x.textAlign='center';x.textBaseline='middle';x.fillText(t,a,b)}
+function hit(a,b,w,h,fn){hits.push({a,b,w,h,fn})}
+const inside=(p,h)=>p.x>h.a&&p.x<h.a+h.w&&p.y>h.b&&p.y<h.b+h.h;
+
+function open(name){
+  if(name=='Gambar'){draw=!draw;win=draw?{t:'Gambar',x:W*.1,y:H*.12}:null}
+  else if(name=='Jam')win={t:'Jam',x:W*.1,y:H*.2};
+  else if(name=='VR')vr=!vr;
+  else if(name=='Jarvis')listen();
+  else if(name=='Kamera'){face=face=='user'?'environment':'user';camera()}
+  else snap=true;
+  if(name=='Jam')draw=false;
+}
+function simpan(url){
+  if(window.Android&&Android.save)Android.save(url.split(',')[1]);
+  else{const a=document.createElement('a');a.href=url;a.download='foto-mr.jpg';a.click();say('Foto diunduh')}
+}
+function ui(){
+  hits=[];
+  if(!menu)return;
+  const n=apps.length,s=Math.min(64,(W-40)/n-8),dw=n*(s+8)+8,dx=(W-dw)/2,dy=H-s-70;
+  box(dx,dy,dw,s+16,20,'#0f172acc');
+  apps.forEach((a,i)=>{
+    const bx=dx+8+i*(s+8),on=cur&&inside(cur,{a:bx,b:dy+8,w:s,h:s});
+    box(bx,dy+8-(on?6:0),s,s,14,a[2]);
+    text(a[0],bx+s/2,dy+8+s/2-(on?6:0),s*.48);
+    text(a[1],bx+s/2,dy+s+30,12);
+    hit(bx,dy+8,s,s,()=>open(a[1]));
+  });
+  if(!win)return;
+  const w=W*.8,h=150,{x:a,y:b}=win;
+  box(a,b,w,h,18,'#f8fafce6');box(a,b,w,40,[18,18,0,0],'#1e293b');
+  text(win.t,a+w/2,b+20,16);text('✕',a+w-22,b+20,18);
+  hit(a,b,w,40,()=>drag={x:cur.x-a,y:cur.y-b});
+  hit(a+w-44,b,44,40,()=>{win=null;draw=false});
+  if(win.t=='Jam')text(new Date().toLocaleTimeString('id-ID'),a+w/2,b+95,36,'#0f172a');
+  else{
+    colors.forEach((c,i)=>{
+      const cx=a+(i+.5)*w/5;
+      x.beginPath();x.arc(cx,b+72,c==color?18:13,0,7);x.fillStyle=c;x.fill();x.strokeStyle='#334155';x.lineWidth=2;x.stroke();
+      hit(cx-w/10,b+50,w/5,44,()=>color=c);
+    });
+    box(a+w/2-60,b+104,120,34,17,'#334155');text('Hapus',a+w/2,b+121,14);
+    hit(a+w/2-60,b+104,120,34,()=>ix.clearRect(0,0,W,H));
+  }
+}
+function render(){
+  x.save();if(face=='user'){x.translate(W,0);x.scale(-1,1)}
+  const s=Math.max(W/v.videoWidth,H/v.videoHeight)||1;
+  x.drawImage(v,(W-v.videoWidth*s)/2,(H-v.videoHeight*s)/2,v.videoWidth*s,v.videoHeight*s);
+  x.restore();
+  seen.forEach(o=>{
+    const [bx,by,bw,bh]=o.bbox,p=map({x:bx/v.videoWidth,y:by/v.videoHeight}),q=map({x:(bx+bw)/v.videoWidth,y:(by+bh)/v.videoHeight});
+    const a=Math.min(p.x,q.x),n=nama[o.class]||o.class;
+    x.strokeStyle='#22d3ee';x.lineWidth=2;x.strokeRect(a,p.y,Math.abs(q.x-p.x),q.y-p.y);
+    box(a,Math.max(0,p.y-24),n.length*9+20,22,8,'#0e7490');text(n,a+(n.length*9+20)/2,Math.max(0,p.y-24)+11,14);
+  });
+  x.drawImage(ink,0,0);
+  if(snap){snap=false;simpan(sc.toDataURL('image/jpeg',.92))}
+  ui();
+  if(status)text(status,W/2,34,13);
+  const down=pinch&&cur;
+  if(down&&!was){
+    const h=[...hits].reverse().find(h=>inside(cur,h));
+    if(h)h.fn();else if(draw)last={...cur};
+  }
+  if(down&&drag&&win){win.x=cur.x-drag.x;win.y=cur.y-drag.y}
+  if(down&&last){
+    ix.strokeStyle=color;ix.lineWidth=7;ix.lineCap='round';
+    ix.beginPath();ix.moveTo(last.x,last.y);ix.lineTo(cur.x,cur.y);ix.stroke();last={...cur};
+  }
+  if(!down)drag=last=null;
+  was=!!down;
+  if(menu&&pts){
+    x.strokeStyle='#fff';x.lineWidth=2;
+    for(const pts of tangan)for(const f of [[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[0,17]]){
+      x.beginPath();f.forEach((i,n)=>n?x.lineTo(pts[i].x,pts[i].y):x.moveTo(pts[i].x,pts[i].y));x.stroke();
+    }
+    x.fillStyle='#2bff6a';tangan.flat().forEach(p=>{x.beginPath();x.arc(p.x,p.y,4,0,7);x.fill()});
+    x.beginPath();x.arc(cur.x,cur.y,pinch?8:14,0,7);x.strokeStyle=pinch?'#2bff6a':'#fff';x.lineWidth=3;x.stroke();
+  }
+  if(mic)text(mic,W/2,H-105-Math.min(64,(W-40)/5-8),14);
+  if(Date.now()<replyEnd)teks(reply);
+  vx.fillStyle='#000';vx.fillRect(0,0,W,H);
+  if(vr){const h=H/2;vx.drawImage(sc,0,(H-h)/2,W/2,h);vx.drawImage(sc,W/2,(H-h)/2,W/2,h)}
+  else vx.drawImage(sc,0,0);
+}
+view.onclick=e=>{
+  if(vr){vr=false;return}
+  const p={x:e.clientX*W/innerWidth,y:e.clientY*H/innerHeight};
+  const h=[...hits].reverse().find(h=>inside(p,h));
+  if(h){const old=cur;cur=p;h.fn();drag=null;cur=old}
+};
+if(window.Android)$('go').click();
+</script></body></html>
